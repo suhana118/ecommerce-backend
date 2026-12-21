@@ -272,27 +272,21 @@
 // };
 
 
+
 require("dotenv").config();
 
-const nodemailer = require("nodemailer");
-
 // ==========================================
-// GMAIL TRANSPORTER
+// RESEND CONFIGURATION
 // ==========================================
 
-const transporter = nodemailer.createTransport({
-  service: "gmail",
+const RESEND_API_URL = "https://api.resend.com/emails";
 
-  auth: {
-    user: process.env.EMAIL_USER,
-    pass: process.env.EMAIL_PASS,
-  },
-
-  // Prevent email operations from hanging indefinitely
-  connectionTimeout: 15000,
-  greetingTimeout: 15000,
-  socketTimeout: 30000,
-});
+const getSender = () => {
+  return (
+    process.env.RESEND_FROM ||
+    "Rizo Fashion <onboarding@resend.dev>"
+  );
+};
 
 // ==========================================
 // COMMON ERROR LOGGER
@@ -300,37 +294,65 @@ const transporter = nodemailer.createTransport({
 
 const logEmailError = (label, error) => {
   console.error(`${label}:`);
-
   console.error("Message:", error.message);
-  console.error("Code:", error.code || "N/A");
-  console.error("Response Code:", error.responseCode || "N/A");
-  console.error("Command:", error.command || "N/A");
 };
 
 // ==========================================
-// TEST EMAIL CONNECTION
+// COMMON RESEND EMAIL FUNCTION
+// ==========================================
+
+const sendResendEmail = async (emailData) => {
+  const apiKey = process.env.RESEND_API_KEY;
+
+  if (!apiKey) {
+    throw new Error("RESEND_API_KEY is missing");
+  }
+
+  const response = await fetch(RESEND_API_URL, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      from: getSender(),
+      ...emailData,
+    }),
+  });
+
+  const result = await response.json();
+
+  if (!response.ok) {
+    throw new Error(
+      `Resend API Error (${response.status}): ${
+        result.message || JSON.stringify(result)
+      }`
+    );
+  }
+
+  console.log("Email sent successfully through Resend");
+  console.log("Resend Email ID:", result.id);
+
+  return result;
+};
+
+// ==========================================
+// TEST EMAIL CONNECTION / CONFIGURATION
 // ==========================================
 
 const verifyEmailConnection = async () => {
   try {
-    if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
-      throw new Error("EMAIL_USER or EMAIL_PASS is missing");
+    if (!process.env.RESEND_API_KEY) {
+      throw new Error("RESEND_API_KEY is missing");
     }
 
-    await transporter.verify();
-
     console.log("=================================");
-    console.log("EMAIL SERVER IS READY");
-    console.log("Gmail connection successful");
+    console.log("RESEND EMAIL CONFIGURATION READY");
     console.log("=================================");
 
     return true;
   } catch (error) {
-    console.error("=================================");
-    console.error("EMAIL SERVER CONNECTION FAILED");
-    logEmailError("GMAIL CONNECTION ERROR", error);
-    console.error("=================================");
-
+    logEmailError("RESEND CONFIGURATION ERROR", error);
     return false;
   }
 };
@@ -341,11 +363,9 @@ const verifyEmailConnection = async () => {
 
 const sendOtpEmail = async (email, otp) => {
   try {
-    const info = await transporter.sendMail({
-      from: `"Rizo Fashion" <${process.env.EMAIL_USER}>`,
+    return await sendResendEmail({
       to: email,
-      subject: "E-Commerce Email Verification OTP",
-
+      subject: "Rizo Fashion - Email Verification OTP",
       text: `
 Your verification OTP is ${otp}.
 
@@ -354,11 +374,6 @@ It will expire in 10 minutes.
 Thank you for choosing Rizo Fashion!
       `,
     });
-
-    console.log("Registration OTP email sent successfully");
-    console.log("Message ID:", info.messageId);
-
-    return info;
   } catch (error) {
     logEmailError("REGISTRATION OTP EMAIL FAILED", error);
     throw error;
@@ -371,11 +386,9 @@ Thank you for choosing Rizo Fashion!
 
 const sendResetOtpEmail = async (email, otp) => {
   try {
-    const info = await transporter.sendMail({
-      from: `"Rizo Fashion" <${process.env.EMAIL_USER}>`,
+    return await sendResendEmail({
       to: email,
-      subject: "E-Commerce Password Reset OTP",
-
+      subject: "Rizo Fashion - Password Reset OTP",
       text: `
 Your password reset OTP is ${otp}.
 
@@ -384,11 +397,6 @@ It will expire in 10 minutes.
 Thank you for choosing Rizo Fashion!
       `,
     });
-
-    console.log("Password reset OTP email sent successfully");
-    console.log("Message ID:", info.messageId);
-
-    return info;
   } catch (error) {
     logEmailError("PASSWORD RESET OTP EMAIL FAILED", error);
     throw error;
@@ -406,15 +414,16 @@ const sendContactEmail = async ({
   comment,
 }) => {
   try {
-    const info = await transporter.sendMail({
-      from: `"Rizo Fashion" <${process.env.EMAIL_USER}>`,
+    const adminEmail = process.env.EMAIL_USER;
 
-      to: process.env.EMAIL_USER,
+    if (!adminEmail) {
+      throw new Error("Admin email is not configured");
+    }
 
-      replyTo: email,
-
+    return await sendResendEmail({
+      to: adminEmail,
+      reply_to: email,
       subject: "New Contact Form Message - Rizo Fashion",
-
       text: `
 New Contact Form Message
 
@@ -425,15 +434,9 @@ Phone: ${phone}
 Comment:
 ${comment}
 
---------------------------------
 Submitted from the Rizo Fashion website.
       `,
     });
-
-    console.log("Contact email sent successfully");
-    console.log("Message ID:", info.messageId);
-
-    return info;
   } catch (error) {
     logEmailError("CONTACT EMAIL FAILED", error);
     throw error;
@@ -450,10 +453,6 @@ const sendOrderConfirmationEmail = async ({
   invoiceBuffer,
 }) => {
   try {
-    if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
-      throw new Error("Email credentials are missing");
-    }
-
     if (!user || !user.email) {
       throw new Error("Customer email not found");
     }
@@ -475,15 +474,10 @@ const sendOrderConfirmationEmail = async ({
 
     const finalAmount = Number(order.finalAmount || 0);
 
-    console.log("=================================");
-    console.log("STARTING ORDER CONFIRMATION EMAIL");
+    console.log("Starting order confirmation email");
     console.log("Invoice PDF size:", invoiceBuffer.length, "bytes");
-    console.log("Order ID:", orderId);
-    console.log("=================================");
 
-    const info = await transporter.sendMail({
-      from: `"Rizo Fashion" <${process.env.EMAIL_USER}>`,
-
+    return await sendResendEmail({
       to: user.email,
 
       subject: `Order Confirmation - #${orderId}`,
@@ -513,20 +507,10 @@ Thank you for choosing Rizo Fashion!
       attachments: [
         {
           filename: `invoice-${orderId}.pdf`,
-          content: invoiceBuffer,
-          contentType: "application/pdf",
+          content: invoiceBuffer.toString("base64"),
         },
       ],
     });
-
-    console.log("=================================");
-    console.log("ORDER CONFIRMATION EMAIL SENT");
-    console.log("Message ID:", info.messageId);
-    console.log("Accepted recipients:", info.accepted);
-    console.log("Rejected recipients:", info.rejected);
-    console.log("=================================");
-
-    return info;
   } catch (error) {
     logEmailError("ORDER CONFIRMATION EMAIL FAILED", error);
     throw error;
@@ -545,7 +529,7 @@ const sendNewOrderAdminEmail = async ({
     const adminEmail = process.env.EMAIL_USER;
 
     if (!adminEmail) {
-      throw new Error("Admin email not configured");
+      throw new Error("Admin email is not configured");
     }
 
     const orderId = order._id?.toString() || "N/A";
@@ -559,9 +543,7 @@ const sendNewOrderAdminEmail = async ({
 
     const finalAmount = Number(order.finalAmount || 0);
 
-    const info = await transporter.sendMail({
-      from: `"Rizo Fashion" <${adminEmail}>`,
-
+    return await sendResendEmail({
       to: adminEmail,
 
       subject: `New Order Received - #${orderId}`,
@@ -588,11 +570,6 @@ Total Amount: Rs. ${finalAmount.toFixed(2)}
 Please log in to the admin panel to view the complete order details.
       `,
     });
-
-    console.log("New order admin email sent successfully");
-    console.log("Message ID:", info.messageId);
-
-    return info;
   } catch (error) {
     logEmailError("ADMIN ORDER EMAIL FAILED", error);
     throw error;
@@ -613,7 +590,7 @@ module.exports = {
 };
 
 // ==========================================
-// CHECK GMAIL CONNECTION WHEN SERVER STARTS
+// CHECK RESEND CONFIGURATION WHEN SERVER STARTS
 // ==========================================
 
 verifyEmailConnection();
